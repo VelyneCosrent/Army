@@ -1,39 +1,78 @@
-name: Build AFK Keeper
+name: Build Auralis APK
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Extract project
+      - name: Siapkan source (otomatis ekstrak ZIP bila perlu)
         run: |
-          mkdir -p /tmp/proj
-          unzip -q "$(ls *.zip | head -n1)" -d /tmp/proj
-          PROJ=$(dirname "$(find /tmp/proj -name settings.gradle | head -n1)")
-          echo "PROJ=$PROJ" >> "$GITHUB_ENV"
+          set -e
+          if [ -f settings.gradle.kts ]; then
+            echo "Source project ditemukan langsung di root repo."
+            echo "SRC=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          else
+            ZIP=$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' | head -n 1)
+            if [ -z "$ZIP" ]; then
+              echo "::error::Tidak ada source project maupun file .zip di repo."
+              exit 1
+            fi
+            echo "Mengekstrak $ZIP"
+            mkdir -p "$RUNNER_TEMP/src"
+            unzip -q "$ZIP" -d "$RUNNER_TEMP/src"
+            SETTINGS=$(find "$RUNNER_TEMP/src" -name settings.gradle.kts | head -n 1)
+            if [ -z "$SETTINGS" ]; then
+              echo "::error::settings.gradle.kts tidak ada di dalam ZIP."
+              exit 1
+            fi
+            echo "SRC=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+          fi
 
-      - uses: actions/setup-java@v5
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
+          gradle-version: 8.10.2
 
-      - name: Build debug APK
-        working-directory: ${{ env.PROJ }}
-        run: gradle assembleDebug --no-daemon
+      - name: Build APK (release, sudah ditandatangani)
+        run: |
+          cd "$SRC"
+          gradle assembleRelease --no-daemon --stacktrace
 
-      - uses: actions/upload-artifact@v4
+      - name: Rename APK
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp "$SRC"/app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/out/Auralis.apk"
+          ls -la "$GITHUB_WORKSPACE/out"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: AfkKeeper-apk
-          path: ${{ env.PROJ }}/app/build/outputs/apk/debug/*.apk
+          name: Auralis-APK
+          path: out/Auralis.apk
           if-no-files-found: error
+
+      - name: Publish ke Releases (opsional)
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Auralis (build terbaru)
+          body: "APK terbaru hasil build otomatis. Unduh Auralis.apk lalu pasang di HP Android."
+          files: out/Auralis.apk
